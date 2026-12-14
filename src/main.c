@@ -82,7 +82,8 @@ int	main(int argc, char **argv)
 		dprintf(2, "%s: cannot open socket: %s\n", PROG_NAME, strerror(errno));
 		return 2;
 	}
-	setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &ret, 4);
+	setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &ret, sizeof(ret));
+	setsockopt(sock, IPPROTO_IP, IP_RECVTTL, &ret, sizeof(ret));
 	if (set_sigaction())
 	{
 		dprintf(2, "%s: cannot set signal handler: %s\n", PROG_NAME, strerror(errno));

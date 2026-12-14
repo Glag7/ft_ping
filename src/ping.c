@@ -56,11 +56,11 @@ static unsigned short	checksum(const void *b, size_t len)
 
 static void	build_pkt(ping_t *pkt, unsigned short count)
 {
-	memset(pkt, 0, sizeof(pkt));
+	memset(pkt, 0, sizeof(*pkt));//XXX TODO utiliser ip.h
 	pkt->hdr.type = ICMP_ECHO;
 	pkt->hdr.un.echo.sequence = count;
 	pkt->hdr.un.echo.id = getpid();
-	for (size_t i = 0; i < sizeof(pkt->msg); ++i)//mettre le temps d'envoi dedans ?
+	for (size_t i = 0; i < sizeof(pkt->msg); ++i)//XXX mettre le temps d'envoi dedans ?
 		pkt->msg[i] = '0' + i;
 	pkt->msg[sizeof(pkt->msg) - 1] = 0;
 	pkt->hdr.checksum = checksum(&pkt, sizeof(pkt));
@@ -71,6 +71,24 @@ static bool	is_delta_bigger(struct timespec *start, struct timespec *end, size_t
 	return (size_t)((end->tv_sec - start->tv_sec) * 1000000000 + (end->tv_nsec - start->tv_nsec))
 																		> seconds * 1000000000;
 }
+
+static int	try_rcv(int sock, size_t *n)
+{
+	//select
+	//si paquet recu imprimer data (sauf si qf, ou alors v) et incrementer n
+	//retour = erreur
+
+	//XXX faire une struct avec min, max, avg = (avg*(n-1) + cur)/n
+	//calculer la dev standard a la fin ?
+}
+//	struct sockaddr_in r_addr;
+//
+//	ret = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&r_addr, &addr_len);
+//	printf("ret is %d, %s\n", ret, strerror(errno));
+//	printf("'''%s'''\n", buf + sizeof(pkt.hdr));
+//	printf("'''checksum %hu'''\n", ((ping_t *)&buf)->hdr.checksum);
+//	((ping_t *)&buf)->hdr.checksum = 0;
+//	printf("'''checksum %hu'''\n", checksum(buf, 64));
 
 int	do_ping(char **argv, specs_t *specs, int sock)
 {
@@ -92,30 +110,22 @@ int	do_ping(char **argv, specs_t *specs, int sock)
 			{
 				build_pkt(&pkt, i);
 				++i;
-				printf("ping %s\n", *argv);
+				printf("wow %s\n", *argv);
+				if (sendto(sock, &pkt, sizeof(pkt), 0, &addr, sizeof(addr)) != sizeof(pkt))
+				{
+					dprintf(2, "%s: sendto error: %s\n", PROG_NAME, strerror(errno));
+					return 2;
+				}
 				clock_gettime(CLOCK_MONOTONIC_RAW, &last);
 			}
 			//check reception
 			clock_gettime(CLOCK_MONOTONIC_RAW, &now);
 		}
-		printf("print stats %s\n", *argv);
+		printf("print stats %s\n", *argv);//XXX
 		++argv;
 	}
 	return 0;
 }
-//	struct sockaddr addr = {AF_INET, {htons(0), inet_addr("1.1.1.1")}};
-//	struct sockaddr_in r_addr;
-//	unsigned					addr_len = 0;
-//
-//	memset(&r_addr, 0, sizeof(r_addr));
-//	ret = sendto(sock, &pkt, sizeof(pkt), 0, &addr, 16);
-//	printf("ret is %d, %s\n", ret, strerror(errno));
-//	ret = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&r_addr, &addr_len);
-//	printf("ret is %d, %s\n", ret, strerror(errno));
-//	printf("'''%s'''\n", buf + sizeof(pkt.hdr));
-//	printf("'''checksum %hu'''\n", ((ping_t *)&buf)->hdr.checksum);
-//	((ping_t *)&buf)->hdr.checksum = 0;
-//	printf("'''checksum %hu'''\n", checksum(buf, 64));
 
 
 //for count

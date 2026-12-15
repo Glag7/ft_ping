@@ -31,7 +31,10 @@ static ssize_t	get_specs(int argc, char **argv, opts_t *opts, specs_t *specs)
 	specs->verbose = opts['v'].pos;
 	specs->quiet = opts['q'].pos;
 	if (opts['f'].pos)
+	{
 		specs->interval = 0;
+		specs->quiet = true;
+	}
 	return n;
 }
 

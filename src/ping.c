@@ -8,8 +8,10 @@
 #include <signal.h>
 #include <netdb.h>
 #include <time.h>
+#include <poll.h>
 #include "const.h"
 #include "ping.h"
+#include "print.h"
 
 extern volatile sig_atomic_t	g_flag;
 
@@ -80,56 +82,92 @@ static void build_pkt(ping_t *pkt, unsigned short count)
     pkt->hdr.checksum = checksum(pkt, sizeof(*pkt));
 }
 
-static void	print_start(const char *s, struct sockaddr *addr, bool verbose)
-{
-	char	*ip_str = inet_ntoa(((struct sockaddr_in *)addr)->sin_addr);
-	char	fstring[] = "PING %s (%s): %d data bytes, id 0x%x = %d\n";
-	pid_t	pid = getpid();
-
-	if (!verbose)
-	{
-		fstring[27] = '\n';
-		fstring[28] = '\0';
-	}
-	printf(fstring, s, ip_str, sizeof(ping_t) - sizeof(struct icmphdr), pid, pid);
-}
-
-
 static bool	is_delta_bigger(struct timespec *start, struct timespec *end, size_t seconds)
 {
 	return (size_t)((end->tv_sec - start->tv_sec) * 1000000000 + (end->tv_nsec - start->tv_nsec))
 																		> seconds * 1000000000;
 }
 
-#include <netinet/ip.h>
-static int	try_rcv(int sock, size_t *n)
+static int try_rcv(int sock, bool quiet, stats_t *stats)
 {
-	int	ret = 0;
-	int	ttl_val = 64;
-	//select
-	//si paquet recu imprimer data (sauf si qf, ou alors v) et incrementer n
-	//retour = erreur
+	struct sockaddr_in	addr;
+	char				buf[256];
+	char				cbuf[CMSG_SPACE(sizeof(int))];
+	struct pollfd		pfd = {.fd = sock, .events = POLLIN};
+	int 				ready = poll(&pfd, 1, 10);
 
-	//XXX faire une struct avec min, max, avg = (avg*(n-1) + cur)/n
-	//calculer la dev standard a la fin ?
-	struct sockaddr_in r_addr;
-	int		addr_len = sizeof(r_addr);
-	char	buf[256];
+	if (ready <= 0)
+	{
+		if (errno == EINTR || ready == 0)
+			return 0;
+		dprintf(2, "%s: poll error: %s\n", PROG_NAME, strerror(errno));
+		return -1;
+	}
+	if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+	{
+		dprintf(2, "%s: socket error\n", PROG_NAME);
+		return -1;
+	}
 
-	ret = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&r_addr, &addr_len);
-	printf("ret is %d, %s\n", ret, strerror(errno));
-	printf("%d\n", ttl_val);
-	struct iphdr *ip_header = (struct iphdr *)buf;
-	printf("%d\n", ip_header->ttl);
-	return 0;
-//	printf("'''%s'''\n", buf + sizeof(pkt.hdr));
-//	printf("'''checksum %hu'''\n", ((ping_t *)&buf)->hdr.checksum);
-//	((ping_t *)&buf)->hdr.checksum = 0;
-//	printf("'''checksum %hu'''\n", checksum(buf, 64));
+	struct iovec iov = {.iov_base = buf, .iov_len = sizeof(buf)};
+	struct msghdr msg = {0};
+
+	msg.msg_name = &addr;
+	msg.msg_namelen = sizeof(addr);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cbuf;
+	msg.msg_controllen = sizeof(cbuf);
+
+	int ret = recvmsg(sock, &msg, 0);
+
+	if (ret < (int)sizeof(struct icmphdr))
+	{
+		if (ret < 0 && errno == EINTR)
+			return 0;
+		dprintf(2, "%s: recvmsg error: %s\n", PROG_NAME, strerror(errno));
+		return -1;
+	}
+
+	struct icmphdr *icmp = (struct icmphdr *)buf;
+
+	if (icmp->type != ICMP_ECHOREPLY)
+		return 0;
+
+	unsigned short received_seq = ntohs(icmp->un.echo.sequence);
+
+	int ttl = -1;
+
+	for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+		 cmsg != NULL;
+		 cmsg = CMSG_NXTHDR(&msg, cmsg))
+	{
+		if (cmsg->cmsg_level == IPPROTO_IP &&
+			cmsg->cmsg_type == IP_TTL)
+		{
+			memcpy(&ttl, CMSG_DATA(cmsg), sizeof(ttl));
+			break;
+		}
+	}
+
+	struct timespec sent, now;
+
+	memcpy(&sent, buf + sizeof(struct icmphdr), sizeof(sent));
+
+	clock_gettime(CLOCK_MONOTONIC_RAW, &now);
+
+	double rtt = (now.tv_sec - sent.tv_sec) * 1000.0
+			   + (now.tv_nsec - sent.tv_nsec) / 1000000.0;
+
+	if (!quiet)
+		printf("%d bytes from %s: icmp_seq=%u ttl=%d time=%.3f ms\n",
+			ret, inet_ntoa(addr.sin_addr), received_seq, ttl, rtt);
+	
+	update_stats(stats, rtt);
+	//todo calculs
+
+	return 1;
 }
-
-#include <netinet/in.h>
-#include <arpa/inet.h>
 
 int	do_ping(char **argv, specs_t *specs, int sock)
 {
@@ -137,6 +175,7 @@ int	do_ping(char **argv, specs_t *specs, int sock)
 	ping_t			pkt;
 	struct			timespec start, last, now;
 	size_t			i = 0;
+	stats_t			stats = {0};
 	
 	while (*argv)
 	{	
@@ -159,51 +198,15 @@ int	do_ping(char **argv, specs_t *specs, int sock)
 				}
 				clock_gettime(CLOCK_MONOTONIC_RAW, &last);
 			}
-			try_rcv(sock, NULL);//XXX
+			if (try_rcv(sock, specs->quiet, &stats) < 0)
+				return 1;
 			clock_gettime(CLOCK_MONOTONIC_RAW, &now);
 		}
-		printf("print stats %s\n", *argv);//XXX
+		if (try_rcv(sock, specs->quiet, &stats) < 0)
+			return 1;
+		print_stats(*argv, &stats, i);
 		++argv;
 	}
 	return 0;
 }
 
-/*
-struct sockaddr_in addr;
-char buf[256];
-char cbuf[CMSG_SPACE(sizeof(int))];
-
-struct iovec iov = {
-    .iov_base = buf,
-    .iov_len = sizeof(buf)
-};
-
-struct msghdr msg = {0};
-msg.msg_name = &addr;
-msg.msg_namelen = sizeof(addr);
-msg.msg_iov = &iov;
-msg.msg_iovlen = 1;
-msg.msg_control = cbuf;
-msg.msg_controllen = sizeof(cbuf);
-
-int ret = recvmsg(sock, &msg, 0);
-
-if (ret < 0)
-{
-    perror("recvmsg");
-    return -1;
-}
-
-for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-     cmsg != NULL;
-     cmsg = CMSG_NXTHDR(&msg, cmsg))
-{
-    if (cmsg->cmsg_level == IPPROTO_IP &&
-        cmsg->cmsg_type == IP_TTL)
-    {
-        int ttl;
-        memcpy(&ttl, CMSG_DATA(cmsg), sizeof(ttl));
-        printf("TTL: %d\n", ttl);
-    }
-}
-*/

@@ -8,10 +8,10 @@
 #include <signal.h>
 #include <netdb.h>
 #include <time.h>
-#include <poll.h>
 #include "const.h"
 #include "ping.h"
 #include "print.h"
+#include "rcv.h"
 
 extern volatile sig_atomic_t	g_flag;
 
@@ -88,99 +88,19 @@ static bool	is_delta_bigger(struct timespec *start, struct timespec *end, size_t
 																		> seconds * 1000000000;
 }
 
-static int try_rcv(int sock, bool quiet, stats_t *stats)
-{
-	struct sockaddr_in	addr;
-	char				buf[256];
-	char				cbuf[CMSG_SPACE(sizeof(int))];
-	struct pollfd		pfd = {.fd = sock, .events = POLLIN};
-	int 				ready = poll(&pfd, 1, 10);
-
-	if (ready <= 0)
-	{
-		if (errno == EINTR || ready == 0)
-			return 0;
-		dprintf(2, "%s: poll error: %s\n", PROG_NAME, strerror(errno));
-		return -1;
-	}
-	if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
-	{
-		dprintf(2, "%s: socket error\n", PROG_NAME);
-		return -1;
-	}
-
-	struct iovec iov = {.iov_base = buf, .iov_len = sizeof(buf)};
-	struct msghdr msg = {0};
-
-	msg.msg_name = &addr;
-	msg.msg_namelen = sizeof(addr);
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = cbuf;
-	msg.msg_controllen = sizeof(cbuf);
-
-	int ret = recvmsg(sock, &msg, 0);
-
-	if (ret < (int)sizeof(struct icmphdr))
-	{
-		if (ret < 0 && errno == EINTR)
-			return 0;
-		dprintf(2, "%s: recvmsg error: %s\n", PROG_NAME, strerror(errno));
-		return -1;
-	}
-
-	struct icmphdr *icmp = (struct icmphdr *)buf;
-
-	if (icmp->type != ICMP_ECHOREPLY)
-		return 0;
-
-	unsigned short received_seq = ntohs(icmp->un.echo.sequence);
-
-	int ttl = -1;
-
-	for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-		 cmsg != NULL;
-		 cmsg = CMSG_NXTHDR(&msg, cmsg))
-	{
-		if (cmsg->cmsg_level == IPPROTO_IP &&
-			cmsg->cmsg_type == IP_TTL)
-		{
-			memcpy(&ttl, CMSG_DATA(cmsg), sizeof(ttl));
-			break;
-		}
-	}
-
-	struct timespec sent, now;
-
-	memcpy(&sent, buf + sizeof(struct icmphdr), sizeof(sent));
-
-	clock_gettime(CLOCK_MONOTONIC_RAW, &now);
-
-	double rtt = (now.tv_sec - sent.tv_sec) * 1000.0
-			   + (now.tv_nsec - sent.tv_nsec) / 1000000.0;
-
-	if (!quiet)
-		printf("%d bytes from %s: icmp_seq=%u ttl=%d time=%.3f ms\n",
-			ret, inet_ntoa(addr.sin_addr), received_seq, ttl, rtt);
-	
-	update_stats(stats, rtt);
-	//todo calculs
-
-	return 1;
-}
-
 int	do_ping(char **argv, specs_t *specs, int sock)
 {
 	struct sockaddr addr;
 	ping_t			pkt;
 	struct			timespec start, last, now;
 	size_t			i = 0;
-	stats_t			stats = {0};
+	stats_t			stats;
 	
 	while (*argv)
 	{	
 		if (get_addr(&addr, *argv))
 			return 1;
+		memset(&stats, 0, sizeof(stats));
 		print_start(*argv, &addr, specs->verbose);
 		clock_gettime(CLOCK_MONOTONIC_RAW, &start);
 		clock_gettime(CLOCK_MONOTONIC_RAW, &now);
@@ -209,4 +129,3 @@ int	do_ping(char **argv, specs_t *specs, int sock)
 	}
 	return 0;
 }
-
